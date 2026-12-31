@@ -631,6 +631,25 @@ class GraphDeliveryReadinessOut(ReadinessComponentOut):
     refresh_checked_at: datetime | None = None
 
 
+ClientSecretState = Literal["ok", "warning", "critical", "expired", "rejected", "unknown", "inactive"]
+
+
+class MonitoringClientSecretOut(BaseModel):
+    state: ClientSecretState
+    reason: str = ""
+    message: str = ""
+    expires_at: datetime | None = None
+    days_remaining: float | None = None
+    last_checked_at: datetime | None = None
+    last_success_at: datetime | None = None
+    stale: bool = False
+    unknown_since: datetime | None = None
+
+
+class ClientSecretStatusOut(MonitoringClientSecretOut):
+    secret_id: str = ""
+
+
 class RuntimeReadinessOut(BaseModel):
     app_public_base_url: str
     frontend_base_url: str
@@ -655,6 +674,7 @@ class AdminReadinessOut(BaseModel):
     bot: BotReadinessOut
     graph_lookup: GraphReadinessOut
     graph_delivery: GraphDeliveryReadinessOut
+    client_secret: ClientSecretStatusOut
     runtime: RuntimeReadinessOut
 
 
@@ -674,6 +694,7 @@ class DeliveryAuthRefreshJobOut(BaseModel):
     started_at: datetime | None = None
     completed_at: datetime | None = None
     ok: bool | None = None
+    client_secret: DeliveryAuthRefreshComponentOut | None = None
     bot_delivery: DeliveryAuthRefreshComponentOut | None = None
     graph_lookup: DeliveryAuthRefreshComponentOut | None = None
     graph_delivery: DeliveryAuthRefreshComponentOut | None = None
@@ -705,6 +726,7 @@ class SettingItemOut(BaseModel):
 
 class SettingUpdateIn(BaseModel):
     value: str = Field(max_length=4000)
+    confirmed: bool = False
 
 
 class MonitoringDatabaseOut(BaseModel):
@@ -768,6 +790,7 @@ class MonitoringStatusOut(BaseModel):
     database: MonitoringDatabaseOut
     delivery_mode: str
     readiness: MonitoringReadinessOut
+    client_secret: MonitoringClientSecretOut
     routes: MonitoringRoutesOut
     deliveries: MonitoringDeliveriesOut
     rolling_windows: dict[str, MonitoringRollingWindowOut]

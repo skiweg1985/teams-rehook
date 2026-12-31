@@ -13,6 +13,7 @@ import {
   EyeOff,
   FileClock,
   Info,
+  KeyRound,
   Menu,
   MessageSquareText,
   MessagesSquare,
@@ -53,6 +54,7 @@ import { isApiError } from "./errors";
 import { ThemeToggle } from "./theme-toggle";
 import type {
   AdminReadinessOut,
+  ClientSecretStatusOut,
   AuditEventOut,
   BotAccessRoleCreate,
   BotAccessRoleOut,
@@ -814,12 +816,17 @@ function AppShell() {
 function DashboardPage() {
   const [routes, setRoutes] = useState<WebhookRouteOut[]>([]);
   const [references, setReferences] = useState<BotConversationReferenceOut[]>([]);
+  const [clientSecret, setClientSecret] = useState<ClientSecretStatusOut | null>(null);
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState("");
+  const { session } = useAppContext();
+  const csrfToken = session.status === "authenticated" ? session.csrfToken : "";
 
   const refresh = useCallback(async () => {
     setLoading(true);
     setError("");
+    // Loaded separately, so the dashboard still works when the delivery status is unavailable.
+    api.adminReadiness(csrfToken).then((readiness) => setClientSecret(readiness.client_secret), () => setClientSecret(null));
     try {
       const [nextRoutes, nextReferences] = await Promise.all([api.webhookRoutes(), api.botConversationReferences()]);
       setRoutes(nextRoutes);
@@ -829,7 +836,7 @@ function DashboardPage() {
     } finally {
       setLoading(false);
     }
-  }, []);
+  }, [csrfToken]);
 
   useEffect(() => {
     void refresh();
@@ -851,6 +858,8 @@ function DashboardPage() {
   );
   const inactiveRoutes = useMemo(() => routes.filter((route) => !route.is_active).slice(0, 5), [routes]);
   const untestedRoutes = useMemo(() => routes.filter((route) => route.is_active && !route.last_delivery_status).slice(0, 5), [routes]);
+  const secretAttention = clientSecret && clientSecret.state !== "unknown" ? clientSecretAttention(clientSecret) : null;
+  const issueCount = counts.attention + (secretAttention ? 1 : 0);
   const metricValue = (value: number) => (loading ? "..." : error ? "-" : value);
 
   return (
@@ -875,14 +884,14 @@ function DashboardPage() {
           </div>
           <strong className="metric-value">{metricValue(counts.active)}</strong>
         </Card>
-        <Card className={classNames("metric-card", !loading && !error && counts.attention > 0 ? "metric-card--alert" : null)}>
+        <Card className={classNames("metric-card", !loading && !error && issueCount > 0 ? "metric-card--alert" : null)}>
           <div className="metric-card__head">
             <span className="metric-icon" aria-hidden="true">
               <AlertTriangle size={18} strokeWidth={2} />
             </span>
             <span className="metric-label">Delivery issues</span>
           </div>
-          <strong className="metric-value">{metricValue(counts.attention)}</strong>
+          <strong className="metric-value">{metricValue(issueCount)}</strong>
         </Card>
         <Card className="metric-card">
           <div className="metric-card__head">
@@ -896,8 +905,19 @@ function DashboardPage() {
       </div>
       <div className="attention-grid">
         <Card title="Delivery issues">
-          {attentionRoutes.length ? (
+          {attentionRoutes.length || secretAttention ? (
             <ul className="compact-list">
+              {secretAttention ? (
+                <li>
+                  <strong>{secretAttention.title}</strong>
+                  <span>{secretAttention.tone === "danger" && clientSecret?.state !== "critical" ? "Messages cannot be delivered." : "Message delivery stops when it expires."}</span>
+                  <div>
+                    <button className="secondary-button secondary-button--small" type="button" onClick={() => navigateInApp("/delivery")}>
+                      Open Delivery
+                    </button>
+                  </div>
+                </li>
+              ) : null}
               {attentionRoutes.map((route) => (
                 <li key={route.id}>
                   <strong>{route.name}</strong>
@@ -6554,8 +6574,29 @@ const SETTING_META: Record<string, SettingMeta> = {
   ms_app_client_secret: {
     section: "advancedIdentity",
     label: "Client secret",
-    description: "Used for Bot Framework delivery and Graph lookup.",
+    description: "Used for Bot Framework, Graph lookup and Graph delivery.",
     display: "secret",
+  },
+  ms_app_client_secret_id: {
+    section: "advancedIdentity",
+    label: "Secret ID",
+    description: "Only needed when the expiration date cannot be found automatically. Cleared when the secret is replaced.",
+    display: "technical",
+    sourceLabel: "Optional",
+  },
+  client_secret_warning_days: {
+    section: "advancedIdentity",
+    label: "Expiration warning",
+    description: "Show a warning this long before the client secret expires.",
+    unit: "days",
+    display: "number",
+  },
+  client_secret_critical_days: {
+    section: "advancedIdentity",
+    label: "Critical expiration",
+    description: "Report the client secret as critical this long before it expires.",
+    unit: "days",
+    display: "number",
   },
 };
 
@@ -6590,6 +6631,9 @@ const DELIVERY_IDENTITY_SETTING_KEYS = [
   "ms_app_tenant_id",
   "ms_app_client_id",
   "ms_app_client_secret",
+  "ms_app_client_secret_id",
+  "client_secret_warning_days",
+  "client_secret_critical_days",
 ] as const;
 
 const DELIVERY_AUTH_AUTO_REFRESH_MAX_AGE_MS = 15 * 60 * 1000;
@@ -6670,11 +6714,12 @@ function deliveryAuthAutoRefreshKey(readiness: AdminReadinessOut, nowMs = Date.n
       nowMs,
       status: readiness.graph_delivery.auth_status,
     }),
+    readiness.client_secret.reason === "unchecked" ? "client_secret:unchecked" : "",
   ].filter(Boolean).join("|");
 }
 
 function deliveryAuthRefreshToastTone(result: DeliveryAuthRefreshJobOut): "success" | "info" {
-  return deliveryAuthRefreshComponents(result).some((component) => component.status === "skipped") ? "info" : "success";
+  return deliveryAuthRefreshComponents(result).some((component) => ["skipped", "failed"].includes(component.status)) ? "info" : "success";
 }
 
 function deliveryAuthRefreshToastDescription(result: DeliveryAuthRefreshJobOut): string {
@@ -6700,6 +6745,7 @@ function deliveryAuthRefreshComponents(result: DeliveryAuthRefreshJobOut) {
   if (result.graph_lookup) components.push({ label: "Graph lookup", ...result.graph_lookup });
   if (result.graph_delivery) components.push({ label: "Graph delivery", ...result.graph_delivery });
   if (result.bot_inbound_auth) components.push({ label: "Bot inbound auth", ...result.bot_inbound_auth });
+  if (result.client_secret) components.push({ label: "Client secret", ...result.client_secret });
   return components;
 }
 
@@ -6712,7 +6758,9 @@ function DeliveryMethodsPage() {
   const [graphOAuthBusy, setGraphOAuthBusy] = useState(false);
   const [graphOAuthConfirm, setGraphOAuthConfirm] = useState<"reconnect" | "disconnect" | null>(null);
   const [authRefreshBusy, setAuthRefreshBusy] = useState(false);
+  const [authRefreshRunning, setAuthRefreshRunning] = useState(false);
   const [settingsModalOpen, setSettingsModalOpen] = useState(false);
+  const [settingsFocusKey, setSettingsFocusKey] = useState("");
   const authRefreshSourceRef = useRef<EventSource | null>(null);
   const authRefreshPollRef = useRef<number | null>(null);
   const activeAuthRefreshJobRef = useRef("");
@@ -6808,6 +6856,7 @@ function DeliveryMethodsPage() {
     activeAuthRefreshSilentRef.current = false;
     if (job.readiness) setReadiness(job.readiness);
     setAuthRefreshBusy(false);
+    setAuthRefreshRunning(false);
     if (!silent) {
       notify({
         tone: job.ok ? deliveryAuthRefreshToastTone(job) : "error",
@@ -6825,6 +6874,7 @@ function DeliveryMethodsPage() {
     } catch (err) {
       if (!activeAuthRefreshSilentRef.current) setError(isApiError(err) ? err.message : "Refresh status could not be loaded.");
       setAuthRefreshBusy(false);
+      setAuthRefreshRunning(false);
       activeAuthRefreshJobRef.current = "";
       activeAuthRefreshSilentRef.current = false;
       stopWatchingDeliveryAuthRefresh();
@@ -6862,8 +6912,9 @@ function DeliveryMethodsPage() {
       setError("");
     }
     authRefreshStartInFlightRef.current = true;
+    setAuthRefreshRunning(true);
     try {
-      const job = await api.refreshDeliveryAuth(csrfToken);
+      const job = await api.refreshDeliveryAuth(csrfToken, { automatic: silent });
       if (job.readiness) setReadiness(job.readiness);
       activeAuthRefreshSilentRef.current = silent;
       if (job.status === "completed" || job.status === "failed") {
@@ -6874,6 +6925,7 @@ function DeliveryMethodsPage() {
     } catch (err) {
       if (!silent) setError(isApiError(err) ? err.message : "Refresh could not be started.");
       setAuthRefreshBusy(false);
+      setAuthRefreshRunning(false);
       activeAuthRefreshJobRef.current = "";
       activeAuthRefreshSilentRef.current = false;
     } finally {
@@ -6886,7 +6938,11 @@ function DeliveryMethodsPage() {
     const maybeStartBackgroundRefresh = () => {
       if (activeAuthRefreshJobRef.current || authRefreshStartInFlightRef.current) return;
       const autoRefreshKey = deliveryAuthAutoRefreshKey(readiness);
-      if (!autoRefreshKey || autoAuthRefreshKeyRef.current === autoRefreshKey) return;
+      if (!autoRefreshKey) {
+        autoAuthRefreshKeyRef.current = "";
+        return;
+      }
+      if (autoAuthRefreshKeyRef.current === autoRefreshKey) return;
       autoAuthRefreshKeyRef.current = autoRefreshKey;
       void refreshDeliveryAuth({ silent: true });
     };
@@ -6909,8 +6965,15 @@ function DeliveryMethodsPage() {
         buildGraphDeliveryIntegrationView(readiness.graph_delivery, graphOAuthBusy, requestGraphDeliveryConnect, requestGraphDeliveryDisconnect, copyDiagnosticValue),
       ]
     : [];
-  const overallTone = integrationViews.some((view) => view.tone === "danger") ? "danger" : integrationViews.some((view) => view.tone === "warn") ? "warn" : "success";
-  const overallLabel = overallTone === "danger" ? "Degraded" : overallTone === "warn" ? "Attention" : "Ready";
+  const secretAttention = readiness ? clientSecretAttention(readiness.client_secret) : null;
+  const openSettings = (focusKey = "") => {
+    setSettingsFocusKey(focusKey);
+    setSettingsModalOpen(true);
+  };
+  const deliveryDegraded = integrationViews.some((view) => view.tone === "danger") || ["expired", "rejected"].includes(readiness?.client_secret.state ?? "");
+  const needsAttention = integrationViews.some((view) => view.tone === "warn") || secretAttention !== null;
+  const overallTone = deliveryDegraded || secretAttention?.tone === "danger" ? "danger" : needsAttention ? "warn" : "success";
+  const overallLabel = deliveryDegraded ? "Degraded" : overallTone === "success" ? "Ready" : "Attention";
 
   return (
     <>
@@ -6934,7 +6997,7 @@ function DeliveryMethodsPage() {
               <button
                 className="icon-button delivery-settings-trigger"
                 type="button"
-                onClick={() => setSettingsModalOpen(true)}
+                onClick={() => openSettings()}
                 aria-label="Configure delivery settings"
                 title="Configure delivery settings"
               >
@@ -6970,7 +7033,9 @@ function DeliveryMethodsPage() {
             overallLabel={overallLabel}
             overallTone={overallTone}
             readiness={readiness}
+            secretAttention={secretAttention}
           />
+          <ClientSecretCard checking={authRefreshRunning} secret={readiness.client_secret} onCopy={copyDiagnosticValue} onOpenSettings={openSettings} />
           <section className="delivery-component-grid" aria-label="Delivery methods">
             {integrationViews.map((integration) => (
               <DeliveryComponentCard
@@ -6989,6 +7054,7 @@ function DeliveryMethodsPage() {
           </section>
           {settingsModalOpen ? (
             <DeliverySettingsModal
+              focusKey={settingsFocusKey}
               settings={identitySettings}
               settingsByKey={settingsByKey}
               csrfToken={csrfToken}
@@ -7033,6 +7099,150 @@ function DeliveryMethodsPage() {
         </div>
       ) : null}
     </>
+  );
+}
+
+function clientSecretRemainingLabel(secret: ClientSecretStatusOut): string {
+  const days = Math.floor(secret.days_remaining ?? 0);
+  if (days < 1) return "less than 1 day";
+  return `${days} day${days === 1 ? "" : "s"}`;
+}
+
+function clientSecretAttention(secret: ClientSecretStatusOut): AttentionItem | null {
+  if (secret.state === "expired") {
+    return {
+      title: "Client secret has expired",
+      description: "Create a new client secret in Microsoft Entra and save its value in Delivery settings. The service user stays connected.",
+      tone: "danger",
+    };
+  }
+  if (secret.state === "rejected") {
+    return {
+      title: "Client secret was rejected",
+      description: "Microsoft Entra no longer accepts this secret. Check that the secret value was saved, not the Secret ID, or create a new secret.",
+      tone: "danger",
+    };
+  }
+  if (secret.state === "critical" || secret.state === "warning") {
+    return {
+      title: `Client secret expires in ${clientSecretRemainingLabel(secret)}`,
+      description: "Create a new client secret in Microsoft Entra and save its value in Delivery settings. The service user stays connected.",
+      tone: secret.state === "critical" ? "danger" : "warn",
+    };
+  }
+  if (secret.state === "unknown" && secret.reason !== "unchecked") {
+    return {
+      title: "Client secret expiration date unknown",
+      description: secret.message,
+      tone: "warn",
+    };
+  }
+  return null;
+}
+
+const CLIENT_SECRET_STATES: Record<ClientSecretStatusOut["state"], { label: string; tone: StatusTone }> = {
+  ok: { label: "Valid", tone: "success" },
+  warning: { label: "Expires soon", tone: "warn" },
+  critical: { label: "Critical", tone: "danger" },
+  expired: { label: "Expired", tone: "danger" },
+  rejected: { label: "Rejected", tone: "danger" },
+  unknown: { label: "Unknown", tone: "warn" },
+  inactive: { label: "Not in use", tone: "neutral" },
+};
+
+const CLIENT_SECRET_ID_REASONS = ["ambiguous", "no_match", "secret_id_not_found", "secret_id_mismatch"];
+
+function ClientSecretCard({
+  checking,
+  onCopy,
+  onOpenSettings,
+  secret,
+}: {
+  checking: boolean;
+  onCopy: (value: string, label: string) => void;
+  onOpenSettings: (focusKey: string) => void;
+  secret: ClientSecretStatusOut;
+}) {
+  const firstCheckRunning = checking && secret.reason === "unchecked";
+  const { label, tone } =
+    secret.reason === "not_configured"
+      ? { label: "Not configured", tone: "warn" as const }
+      : firstCheckRunning
+        ? { label: "Checking...", tone: "neutral" as const }
+        : CLIENT_SECRET_STATES[secret.state];
+  const attention = clientSecretAttention(secret);
+  const remaining = secret.state === "expired" ? "expired" : secret.days_remaining !== null ? `in ${clientSecretRemainingLabel(secret)}` : "";
+  const needsSecretId = CLIENT_SECRET_ID_REASONS.includes(secret.reason);
+
+  return (
+    <Card className={classNames("delivery-component-card", `delivery-component-card--${tone}`)}>
+      <div className="client-secret-header">
+        <div className="delivery-component-title">
+          <span className="delivery-method-icon" aria-hidden="true">
+            <KeyRound focusable="false" />
+          </span>
+          <span>
+            <h2>Client secret</h2>
+            <p>Shared by all delivery methods.</p>
+          </span>
+        </div>
+        <div className="delivery-status-group">
+          <span className={classNames("delivery-status-dot", `delivery-status-dot--${tone}`)} aria-hidden="true" />
+          <strong>{label}</strong>
+        </div>
+        {secret.state === "inactive" ? (
+          <p className="client-secret-note">{secret.message}</p>
+        ) : (
+          <dl className="client-secret-facts">
+            <div>
+              <dt>Secret expires</dt>
+              <dd>
+                {secret.expires_at ? formatDateTime(secret.expires_at) : "Unknown"}
+                {secret.expires_at && remaining ? ` (${remaining})` : ""}
+              </dd>
+            </div>
+            <div>
+              <dt>Last successful check</dt>
+              <dd>{secret.last_success_at ? formatDateTime(secret.last_success_at) : "None"}</dd>
+            </div>
+            <div>
+              <dt>Secret ID</dt>
+              <dd>
+                <DiagnosticValue value={secret.secret_id} label="Secret ID" onCopy={onCopy} />
+              </dd>
+            </div>
+          </dl>
+        )}
+      </div>
+      {!firstCheckRunning && (attention || secret.message || secret.stale) ? (
+        <div className="delivery-inline-issues">
+          {attention && secret.state !== "unknown" ? (
+            <div className={classNames("delivery-inline-issue", `delivery-inline-issue--${attention.tone}`)} role="status">
+              <strong>{attention.title}</strong>
+              <span>{attention.description}</span>
+              <div className="delivery-inline-action">
+                <button className="secondary-button secondary-button--small" type="button" onClick={() => onOpenSettings("ms_app_client_secret")}>
+                  Replace secret
+                </button>
+              </div>
+            </div>
+          ) : null}
+          {!["inactive", "expired", "rejected"].includes(secret.state) && (secret.message || secret.stale) ? (
+            <div className="delivery-inline-issue">
+              <strong>{secret.expires_at ? "Showing the last known date" : "Expiration date unknown"}</strong>
+              <span>{secret.message || "The date has not been confirmed recently. Select Refresh to check it again."}</span>
+              {needsSecretId ? (
+                <div className="delivery-inline-action">
+                  <button className="secondary-button secondary-button--small" type="button" onClick={() => onOpenSettings("ms_app_client_secret_id")}>
+                    Enter Secret ID
+                  </button>
+                </div>
+              ) : null}
+            </div>
+          ) : null}
+        </div>
+      ) : null}
+    </Card>
   );
 }
 
@@ -7214,12 +7424,13 @@ type DeliveryDetailView = "readiness" | "configuration" | "diagnostics" | "techn
 
 function DeliverySettingsModal({
   csrfToken,
+  focusKey,
   notify,
   onChanged,
   onClose,
   settings,
   settingsByKey,
-}: SettingsCardProps & { onClose: () => void }) {
+}: SettingsCardProps & { focusKey: string; onClose: () => void }) {
   const tenantConfigured = Boolean(settingValue(settingsByKey, "ms_app_tenant_id"));
   const clientConfigured = Boolean(settingValue(settingsByKey, "ms_app_client_id"));
   const secretConfigured = settingValue(settingsByKey, "ms_app_client_secret") === "configured";
@@ -7248,6 +7459,7 @@ function DeliverySettingsModal({
             settings.map((item) => (
               <RuntimeSettingControl
                 key={item.key}
+                autoFocus={item.key === focusKey}
                 item={item}
                 csrfToken={csrfToken}
                 onChanged={onChanged}
@@ -7858,6 +8070,7 @@ type SettingsCardProps = {
 };
 
 function RuntimeSettingControl({
+  autoFocus = false,
   compact = false,
   item,
   csrfToken,
@@ -7870,6 +8083,7 @@ function RuntimeSettingControl({
   onChanged: () => Promise<void>;
   notify: SettingsNotify;
   settingsByKey: Map<string, SettingItemOut>;
+  autoFocus?: boolean;
   compact?: boolean;
 }) {
   const initialDraft = item.type === "secret" ? "" : item.effective_value;
@@ -7877,6 +8091,7 @@ function RuntimeSettingControl({
   const [busy, setBusy] = useState(false);
   const [resetOpen, setResetOpen] = useState(false);
   const [secretVisible, setSecretVisible] = useState(false);
+  const [unverifiedReason, setUnverifiedReason] = useState("");
   const [error, setError] = useState("");
   const inputId = useId();
   const errorId = `${inputId}-error`;
@@ -7887,6 +8102,9 @@ function RuntimeSettingControl({
     setError("");
   }, [item.key, item.effective_value, item.type]);
 
+  // An error refers to the value that was rejected, not to what is entered next.
+  useEffect(() => setError(""), [draft]);
+
   const canSave =
     item.type === "secret" ? draft.trim().length > 0 : draft !== item.effective_value || (draft === "" && item.is_overridden);
   const canCancel = item.type === "secret" ? draft.trim().length > 0 : draft !== item.effective_value;
@@ -7895,14 +8113,24 @@ function RuntimeSettingControl({
   const label = meta?.label ?? item.label;
   const autoSavePending = item.type !== "secret" && canSave;
 
-  async function save(nextValue = draft) {
+  async function save(nextValue = draft, confirmed = false) {
     setBusy(true);
     setError("");
     try {
-      await api.updateSetting(csrfToken, item.key, nextValue);
+      await api.updateSetting(csrfToken, item.key, nextValue, { confirmed });
+      setUnverifiedReason("");
       notify({ tone: "success", title: `${item.label} saved` });
+      if (item.type === "secret") {
+        setDraft("");
+        setSecretVisible(false);
+      }
       await onChanged();
     } catch (err) {
+      if (item.type === "secret" && isApiError(err) && err.status === 409) {
+        setUnverifiedReason(err.message);
+        return;
+      }
+      setUnverifiedReason("");
       setError(isApiError(err) ? err.message : "Saving the setting failed.");
     } finally {
       setBusy(false);
@@ -8014,9 +8242,13 @@ function RuntimeSettingControl({
                 value={draft}
                 placeholder="Enter replacement secret"
                 autoComplete="new-password"
+                autoFocus={autoFocus}
                 disabled={busy}
                 aria-describedby={error ? errorId : undefined}
                 onChange={(event) => setDraft(event.target.value)}
+                onKeyDown={(event) => {
+                  if (event.key === "Enter" && canSave && !busy) void save();
+                }}
               />
               <button
                 className="icon-button icon-button--tiny"
@@ -8050,6 +8282,7 @@ function RuntimeSettingControl({
               id={inputId}
               className="settings-input--mono"
               value={draft}
+              autoFocus={autoFocus}
               disabled={busy}
               aria-describedby={error ? errorId : undefined}
               onChange={(event) => setDraft(event.target.value)}
@@ -8092,7 +8325,7 @@ function RuntimeSettingControl({
             ) : null}
             {canSave && item.type === "secret" ? (
               <button className="primary-button secondary-button--small" type="button" disabled={busy} onClick={() => void save()}>
-                Save
+                {busy ? "Checking..." : "Save"}
               </button>
             ) : null}
           </div>
@@ -8103,6 +8336,17 @@ function RuntimeSettingControl({
           </p>
         ) : null}
       </div>
+      {unverifiedReason ? (
+        <ConfirmModal
+          title="Save this client secret anyway?"
+          description={`${unverifiedReason} The current secret will be replaced and cannot be restored here.`}
+          confirmLabel="Save anyway"
+          busyLabel="Saving..."
+          busy={busy}
+          onClose={() => setUnverifiedReason("")}
+          onConfirm={() => void save(draft, true)}
+        />
+      ) : null}
       {resetOpen ? (
         <ConfirmModal
           title={`Reset ${label}?`}
@@ -8151,6 +8395,8 @@ type StatusTechnicalRow = {
   value: ReactNode;
 };
 
+type AttentionItem = { title: string; description: string; tone: "warn" | "danger" };
+
 type IntegrationStatusView = {
   id: string;
   title: string;
@@ -8167,7 +8413,7 @@ type IntegrationStatusView = {
   credentials: Array<[string, string]>;
   permissionSummary: string;
   permissionBadges: Array<{ label: string; tone: "success" | "warn" | "neutral" }>;
-  attentionItems: Array<{ title: string; description: string; tone: "warn" | "danger" }>;
+  attentionItems: AttentionItem[];
   diagnosticRows: StatusTechnicalRow[];
   technicalRows: StatusTechnicalRow[];
   primaryActionSlot?: ReactNode;
@@ -8330,7 +8576,7 @@ function buildGraphDeliveryIntegrationView(
     capabilities: [
       { label: "Availability", value: readiness.enabled ? "Available" : "Disabled", tone: readiness.enabled ? "success" : "neutral" },
       { label: "Sender", value: serviceUser },
-      { label: "Status expires", value: readiness.access_token_expires_at ? formatRelativeTime(readiness.access_token_expires_at) : "-" },
+      { label: "Access token expires", value: readiness.access_token_expires_at ? formatRelativeTime(readiness.access_token_expires_at) : "-" },
     ],
     credentials: [
       ["Tenant ID", readiness.tenant_id ? "Configured" : "Missing"],
@@ -8397,7 +8643,7 @@ function oauthDiagnosticRows(oauth: OAuthDiagnosticsOut): StatusTechnicalRow[] {
     { label: "Credential source", value: oauthCredentialSourceLabel(oauth.credential_source) },
     { label: "Status checked", value: yesNo(oauth.token.checked) },
     { label: "Status request", value: oauth.token.succeeded ? "Succeeded" : oauth.token.checked ? "Failed" : "Not checked" },
-    { label: "Status expires", value: tokenExpirationShortLabel(oauth) },
+    { label: "Access token expires", value: tokenExpirationShortLabel(oauth) },
     { label: "App metadata", value: oauth.app.metadata_checked ? (oauth.app.available ? "Available" : oauth.app.message || "Unavailable") : "Not checked" },
     { label: "Tenant metadata", value: oauth.tenant.metadata_checked ? (oauth.tenant.available ? "Available" : oauth.tenant.message || "Unavailable") : "Not checked" },
   ];
@@ -8426,6 +8672,7 @@ function RelayHealthHero({
   overallLabel,
   overallTone,
   readiness,
+  secretAttention,
 }: {
   deliveryMethodCount?: number;
   enabledCount?: number;
@@ -8433,9 +8680,15 @@ function RelayHealthHero({
   overallLabel: string;
   overallTone: StatusTone;
   readiness: AdminReadinessOut;
+  secretAttention: AttentionItem | null;
 }) {
   const tokenCount = integrations.filter((integration) => integration.facts.some((fact) => fact.label === "Status" && fact.tone === "success")).length;
-  const attentionItems = integrations.flatMap((integration) => integration.attentionItems);
+  const integrationItems = integrations.flatMap((integration) => integration.attentionItems);
+  const secretItems = secretAttention ? [secretAttention] : [];
+  // A secret that no longer works explains the other failures. One that is about to expire does not.
+  const secretFailed = ["expired", "rejected"].includes(readiness.client_secret.state);
+  const allItems = secretFailed ? [...secretItems, ...integrationItems] : [...integrationItems, ...secretItems];
+  const attentionItems = [...allItems.filter((item) => item.tone === "danger"), ...allItems.filter((item) => item.tone !== "danger")];
   const readyCount = integrations.filter((integration) => integration.tone === "success").length;
   const nextStep = attentionItems[0]?.title ?? (readiness.graph_delivery.configured ? "Monitor message delivery" : "Connect service user");
   const methodsEnabled = enabledCount ?? readyCount;

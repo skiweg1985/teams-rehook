@@ -874,6 +874,8 @@ def test_delivery_auth_refresh_resets_enabled_token_managers_and_returns_readine
 
     assert response.status_code == 202
     assert body["ok"] is True
+    # The blocked expiry lookup must not turn a successful refresh into a failure.
+    assert body["client_secret"]["status"] == "failed"
     assert body["bot_delivery"]["status"] == "refreshed"
     assert body["graph_lookup"]["status"] == "refreshed"
     assert body["graph_delivery"]["status"] == "refreshed"
@@ -886,6 +888,7 @@ def test_delivery_auth_refresh_resets_enabled_token_managers_and_returns_readine
     assert "refresh-token" not in json.dumps(body)
     audit = db_session.query(AuditEvent).filter_by(action="delivery_auth.tokens_refreshed").one()
     assert json.loads(audit.metadata_json)["components"] == {
+        "client_secret": "failed",
         "bot_delivery": "refreshed",
         "graph_lookup": "refreshed",
         "graph_delivery": "refreshed",

@@ -102,6 +102,9 @@ Delivery feature switches are application-managed settings: they default to `tru
 | `ms_app_tenant_id` | string | No | Shared Microsoft tenant ID. |
 | `ms_app_client_id` | string | No | Shared Microsoft client ID. |
 | `ms_app_client_secret` | secret | Yes | Write-only in API responses. |
+| `ms_app_client_secret_id` | string | No | Application-managed, empty by default. Secret ID (GUID) of the client secret in use. Only needed when its [expiration date](admin-guide.md#client-secret-expiration) cannot be found automatically. Cleared when the tenant ID, client ID or client secret changes. |
+| `client_secret_warning_days` | int | No | Application-managed, `30` by default. Days before the client secret expires at which the state changes to `warning`. 1 to 730. |
+| `client_secret_critical_days` | int | No | Application-managed, `7` by default. Days before expiration at which the state changes to `critical`. Must be lower than `client_secret_warning_days`. |
 
 Secret overrides are encrypted at rest using Fernet with `SETTINGS_ENC_KEY`. `SESSION_SECRET` is not used for settings encryption.
 

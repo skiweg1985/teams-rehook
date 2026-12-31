@@ -1,7 +1,7 @@
 from __future__ import annotations
 
 import secrets
-from datetime import timedelta
+from datetime import datetime, timedelta
 
 from fastapi import APIRouter, Depends, Header, HTTPException, status
 from sqlalchemy import func, or_, select, text
@@ -13,6 +13,7 @@ from app.database import get_db
 from app.models import Organization, WebhookDeliveryEvent, WebhookRoute
 from app.routers.admin import _bot_readiness, _graph_lookup_readiness
 from app.schemas import (
+    MonitoringClientSecretOut,
     MonitoringDatabaseOut,
     MonitoringDeliveriesOut,
     MonitoringGraphReadinessOut,
@@ -24,6 +25,7 @@ from app.schemas import (
     MonitoringStatusOut,
 )
 from app.security import utcnow
+from app.services.client_secret_expiry import UNKNOWN_GRACE_PERIOD, client_secret_status
 from app.services.graph_delegated_auth import DEFAULT_DELEGATED_GRAPH_SCOPES, diagnostics_for_organization
 
 router = APIRouter(prefix="/monitoring", tags=["monitoring"])
@@ -34,6 +36,7 @@ WINDOWS: dict[str, timedelta] = {
     "1h": timedelta(hours=1),
 }
 PROBLEM_ROUTE_LIMIT = 25
+CLIENT_SECRET_CRITICAL_STATES = {"critical", "expired", "rejected"}
 PRTG_SERVICE_STATE_LOOKUP = "prtg.standardlookups.wmi.diskhealth.health"
 PRTG_BOOLEAN_TRUE_OK_LOOKUP = "prtg.standardlookups.boolean.statetrueok"
 
@@ -88,6 +91,7 @@ def _build_monitoring_status(db: Session) -> MonitoringStatusOut:
         auth_status="unknown",
         credential_source="missing",
     )
+    client_secret = MonitoringClientSecretOut(state="unknown", reason="unchecked")
 
     try:
         db.execute(text("SELECT 1"))
@@ -101,6 +105,9 @@ def _build_monitoring_status(db: Session) -> MonitoringStatusOut:
                 auth_status="disabled",
                 credential_source="disabled",
             )
+        client_secret = MonitoringClientSecretOut(
+            **client_secret_status(db, settings, now=generated_at).model_dump(exclude={"secret_id"})
+        )
         routes = _route_counts(db)
         rollup_routes = _route_counts(db, delivery_backends=enabled_backends)
         deliveries = _delivery_summary(db)
@@ -125,6 +132,8 @@ def _build_monitoring_status(db: Session) -> MonitoringStatusOut:
         graph_lookup_ready=graph_lookup_readiness.ready,
         graph_delivery_enabled=settings.graph_delivery_enabled and settings.graph_lookup_enabled,
         graph_delivery_ready=graph_delivery_readiness.ready,
+        client_secret_state=client_secret.state,
+        client_secret_unknown_too_long=_client_secret_unknown_too_long(client_secret, generated_at),
         routes=rollup_routes,
         short_window=rollup_short_window,
     )
@@ -150,6 +159,7 @@ def _build_monitoring_status(db: Session) -> MonitoringStatusOut:
             ),
             graph_delivery=graph_delivery_readiness,
         ),
+        client_secret=client_secret,
         routes=routes,
         deliveries=deliveries,
         rolling_windows=rolling_windows,
@@ -187,6 +197,46 @@ def _prtg_channels(status_out: MonitoringStatusOut) -> list[dict[str, object]]:
                 _prtg_percent_channel(f"Success Rate {label}", window.success_rate),
             ]
         )
+    channels.extend(_prtg_client_secret_channels(status_out.client_secret, status_out.generated_at))
+    return channels
+
+
+def _client_secret_unknown_too_long(client_secret: MonitoringClientSecretOut, now: datetime) -> bool:
+    return client_secret.unknown_since is not None and now - client_secret.unknown_since > UNKNOWN_GRACE_PERIOD
+
+
+def _prtg_client_secret_channels(client_secret: MonitoringClientSecretOut, now: datetime) -> list[dict[str, object]]:
+    if client_secret.state == "inactive":
+        return []
+    channels = [
+        _prtg_count_channel(
+            "Client Secret Expiry Known",
+            int(client_secret.expires_at is not None or client_secret.state == "expired"),
+        )
+    ]
+    # Channels without a value are left out, so an unknown date never looks like zero days left.
+    unknown_too_long = _client_secret_unknown_too_long(client_secret, now)
+    if client_secret.state != "unknown" or unknown_too_long:
+        channels.append(
+            {
+                "channel": "Client Secret State",
+                "value": {"ok": 0, "warning": 1, "unknown": 1}.get(client_secret.state, 2),
+                "unit": "Custom",
+                "customunit": "state",
+                "valuelookup": PRTG_SERVICE_STATE_LOOKUP,
+            }
+        )
+    if client_secret.days_remaining is not None:
+        channels.append(
+            {
+                "channel": "Client Secret Days Remaining",
+                "value": client_secret.days_remaining,
+                "unit": "Custom",
+                "customunit": "days",
+                "float": 1,
+                "decimalmode": "All",
+            }
+        )
     return channels
 
 
@@ -215,7 +265,18 @@ def _prtg_service_state(status_value: str) -> int:
 
 def _prtg_text(status_out: MonitoringStatusOut) -> str:
     status_label = {"ok": "OK", "warn": "warning", "crit": "critical"}.get(status_out.status, status_out.status)
-    return f"{status_out.service} {status_label}: {_prtg_status_message(status_out)}"
+    return f"{status_out.service} {status_label}: {_prtg_status_message(status_out)}{_client_secret_note(status_out)}"
+
+
+def _client_secret_note(status_out: MonitoringStatusOut) -> str:
+    client_secret = status_out.client_secret
+    if client_secret.state == "unknown":
+        if status_out.status == "warn" and _client_secret_unknown_too_long(client_secret, status_out.generated_at):
+            return ""  # Already listed as the reason for the warning.
+        return " The client secret expiration date is unknown."
+    if client_secret.stale and client_secret.state not in {"expired", "rejected"}:
+        return " The client secret expiration date could not be confirmed recently."
+    return ""
 
 
 def _prtg_status_message(status_out: MonitoringStatusOut) -> str:
@@ -236,10 +297,18 @@ def _prtg_status_details(status_out: MonitoringStatusOut) -> list[str]:
         critical_details.append("the database check failed")
     if status_out.readiness.bot.enabled and not status_out.readiness.bot.ready:
         critical_details.append(f"bot delivery is not ready ({status_out.readiness.bot.auth_status})")
+    if status_out.client_secret.state in CLIENT_SECRET_CRITICAL_STATES:
+        critical_details.append(_client_secret_detail(status_out.client_secret))
     if status_out.status == "crit" and critical_details:
         return critical_details
 
     details = critical_details
+    if status_out.client_secret.state == "warning":
+        details.append(_client_secret_detail(status_out.client_secret))
+    if _client_secret_unknown_too_long(status_out.client_secret, status_out.generated_at):
+        details.append(
+            "the client secret expiration date has been unknown for more than 24 hours, check it on the Delivery page"
+        )
     if status_out.readiness.graph_lookup.enabled and not status_out.readiness.graph_lookup.ready:
         details.append(f"Graph lookup is not ready ({status_out.readiness.graph_lookup.auth_status})")
     if status_out.readiness.graph_delivery.enabled and not status_out.readiness.graph_delivery.ready:
@@ -248,6 +317,17 @@ def _prtg_status_details(status_out: MonitoringStatusOut) -> list[str]:
     if short_window.delivery_failure_count or short_window.delivery_rejection_count:
         details.append("recent webhook deliveries failed or were rejected in the last 5 minutes")
     return details
+
+
+def _client_secret_detail(client_secret: MonitoringClientSecretOut) -> str:
+    deadline = f" ({client_secret.expires_at:%Y-%m-%d %H:%M} UTC)" if client_secret.expires_at else ""
+    if client_secret.state == "expired":
+        return f"the Microsoft client secret has expired{deadline}, replace it in Delivery settings"
+    if client_secret.state == "rejected":
+        return "Microsoft Entra rejected the client secret, check it in Delivery settings"
+    days = int(client_secret.days_remaining or 0)
+    remaining = "less than 1 day" if days < 1 else "1 day" if days == 1 else f"{days} days"
+    return f"the Microsoft client secret expires in {remaining}{deadline}, replace it in Delivery settings"
 
 
 def _prtg_route_problem_details(
@@ -447,14 +527,22 @@ def _rollup_status(
     graph_lookup_ready: bool,
     graph_delivery_enabled: bool,
     graph_delivery_ready: bool,
+    client_secret_state: str,
+    client_secret_unknown_too_long: bool,
     routes: MonitoringRoutesOut,
     short_window: MonitoringRollingWindowOut,
 ) -> str:
-    if not database_ok or (bot_enabled and delivery_mode == "real" and not bot_ready):
+    if (
+        not database_ok
+        or (bot_enabled and delivery_mode == "real" and not bot_ready)
+        or client_secret_state in CLIENT_SECRET_CRITICAL_STATES
+    ):
         return "crit"
     if (
         (graph_lookup_enabled and not graph_lookup_ready)
         or (graph_delivery_enabled and not graph_delivery_ready)
+        or client_secret_state == "warning"
+        or client_secret_unknown_too_long
         or routes.inactive
         or routes.with_last_failure
         or routes.with_last_rejection

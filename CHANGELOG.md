@@ -8,6 +8,10 @@ This project follows the structure of [Keep a Changelog](https://keepachangelog.
 
 ### Added
 
+- Warning before the shared Entra client secret expires, on the Delivery page, the dashboard and in the JSON and PRTG monitoring endpoints. The overall monitoring state changes to `warn` at 30 days and to `crit` at 7 days by default, and to `warn` when the date stays unknown for more than 24 hours. Both periods can be changed in Delivery settings.
+- A new Microsoft client secret is tested before it replaces the current one. Saving a secret that fails the test requires a confirmation (`PUT /api/v1/admin/settings/ms_app_client_secret` returns `409` without `confirmed`).
+- Saving a Secret ID as the Microsoft client secret is rejected, so it can no longer replace a working secret by mistake.
+- The footer of the Delivery settings dialog no longer covers fields on small screens.
 - Guided `./manage.sh setup` flow that writes a small local `.env` with ports, URLs, bundled Postgres credentials, real delivery defaults, and the session cookie flag.
 - Repository documentation restructure with a short README and detailed `/docs` guides for users, administrators, developers, APIs, architecture, configuration, deployment, troubleshooting, and data models.
 - Documentation audit report covering updated files, obsolete content, remaining gaps, and manual-review items.

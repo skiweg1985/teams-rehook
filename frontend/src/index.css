@@ -2968,6 +2968,8 @@ html.dark .app-logo-image--dark {
 
 .settings-unit {
   position: absolute;
+  top: 50%;
+  transform: translateY(-50%);
   right: var(--space-3);
   color: var(--muted);
   font-size: 0.8125rem;
@@ -3179,6 +3181,54 @@ html.dark .app-logo-image--dark {
 .delivery-method-icon--graph-delivery {
   background: color-mix(in srgb, #7c3aed 8%, var(--surface));
   color: #6d28d9;
+}
+
+.client-secret-header {
+  display: grid;
+  grid-template-columns: minmax(220px, 280px) max-content minmax(0, 1fr);
+  align-items: center;
+  gap: var(--space-4);
+}
+
+.client-secret-header .delivery-component-title {
+  grid-area: auto;
+}
+
+.client-secret-facts {
+  display: flex;
+  flex-wrap: wrap;
+  gap: var(--space-2) var(--space-4);
+  margin: 0;
+}
+
+.client-secret-facts dt,
+.client-secret-note {
+  margin: 0;
+  color: var(--muted);
+  font-size: 0.75rem;
+}
+
+.client-secret-facts dd {
+  margin: 0;
+  color: var(--ink-secondary);
+  font-size: 0.8125rem;
+}
+
+@container delivery-card (max-width: 720px) {
+  .client-secret-header {
+    grid-template-columns: minmax(0, 1fr) max-content;
+    gap: var(--space-3);
+  }
+
+  .client-secret-header .delivery-component-title {
+    padding-right: 0;
+    border-right: 0;
+  }
+
+  .client-secret-facts,
+  .client-secret-note {
+    grid-column: 1 / -1;
+  }
 }
 
 .delivery-component-control,
@@ -3634,7 +3684,7 @@ html.dark .app-logo-image--dark {
 }
 
 .delivery-settings-modal-body {
-  min-height: 0;
+  flex: none;
   display: grid;
   gap: var(--space-3);
   padding: var(--space-4);
