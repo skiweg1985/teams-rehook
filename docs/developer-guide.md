@@ -14,6 +14,7 @@
 | `backend/tests` | Pytest tests for APIs, services, schema backfills, readiness, delivery, and payload handling. |
 | `frontend` | React, Vite, TypeScript frontend. |
 | `haproxy` | Local HAProxy proxy and development certificate bootstrap. |
+| `postgres` | Postgres image: the official image with Alpine updates and `su-exec` instead of `gosu`. |
 | `docs` | Repository documentation and technical notes. |
 | `docker-compose.yml` | Local stack with Postgres, backend, frontend, and HAProxy. |
 
