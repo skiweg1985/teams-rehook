@@ -17,7 +17,6 @@ from fastapi.testclient import TestClient
 from sqlalchemy import create_engine, select
 from sqlalchemy.exc import OperationalError
 from sqlalchemy.orm import Session, sessionmaker
-from sqlalchemy.pool import StaticPool
 
 from app.core.config import get_settings
 from app.core.settings_overrides import (
@@ -110,7 +109,7 @@ def microsoft(monkeypatch: pytest.MonkeyPatch, block_client_secret_requests) -> 
 
 
 @pytest.fixture()
-def db(monkeypatch: pytest.MonkeyPatch):
+def db(tmp_path, monkeypatch: pytest.MonkeyPatch):
     for key, value in {
         "BOT_DELIVERY_MODE": "real",
         "MS_APP_TENANT_ID": "tenant",
@@ -123,7 +122,8 @@ def db(monkeypatch: pytest.MonkeyPatch):
         monkeypatch.setenv(key, value)
     get_settings.cache_clear()
     reset_override_state()
-    engine = create_engine("sqlite://", connect_args={"check_same_thread": False}, poolclass=StaticPool)
+    # A file gives every thread its own connection. Refresh jobs run in a background thread.
+    engine = create_engine(f"sqlite:///{tmp_path}/test.db", connect_args={"check_same_thread": False})
     Base.metadata.create_all(bind=engine)
     with sessionmaker(bind=engine, autoflush=False, expire_on_commit=False)() as session:
         org = Organization(slug="default", name="Default")
@@ -151,7 +151,8 @@ def client(db: Session):
     app.router.on_startup.clear()
 
     def override_get_db():
-        yield db
+        with sessionmaker(bind=db.get_bind(), autoflush=False, expire_on_commit=False)() as session:
+            yield session
 
     app.dependency_overrides[get_db] = override_get_db
     with TestClient(app) as test_client:
@@ -644,7 +645,8 @@ def test_job_repeats_when_the_secret_is_replaced_while_it_runs(db, microsoft, de
     def rotate():
         if not changed:
             changed.append(True)
-            save(db, "ms_app_client_secret", NEW_SECRET)
+            with Session(db.get_bind()) as session:
+                save(session, "ms_app_client_secret", NEW_SECRET)
 
     delivery_job.during_bot_check = rotate
     body = delivery_job.finish(delivery_job.start())
