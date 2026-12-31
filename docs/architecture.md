@@ -89,6 +89,10 @@ Graph delivery uses a delegated service-user connection and sends to supported G
 
 Graph chat routes can refresh the same participant fields manually through the route API. This uses the delegated service-user token and Microsoft Graph chat members endpoint.
 
+### Client Secret Expiration
+
+All Microsoft integrations share one Entra client secret. A background thread in each backend process checks every five minutes whether a lookup of its expiration date is due, normally every 12 hours. The result is stored in `auth_diagnostic_snapshots`. Monitoring requests only read it and never call Microsoft Graph. See [Client Secret Expiration](admin-guide.md#client-secret-expiration).
+
 ## Error Handling
 
 The public webhook endpoint records rejected, failed, and delivered attempts as delivery events. Rejections include unknown tokens, disabled routes, invalid payloads, empty payloads, and oversized requests.

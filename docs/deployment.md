@@ -45,7 +45,7 @@ Services:
 | `proxy` | HAProxy routes `/api/*` to backend and all other paths to frontend. | `${PROXY_HTTP_PORT:-8080}:80`, `${PROXY_HTTPS_PORT:-8443}:443` |
 | `frontend` | React/Vite build served by nginx. | Internal `80` |
 | `backend` | FastAPI app served by Uvicorn. | Internal `8000` |
-| `postgres` | Local Postgres database. | Internal `5432` |
+| `postgres` | Local Postgres database, built from `postgres/Dockerfile` on top of the official image. | Internal `5432` |
 
 HAProxy health checks:
 
