@@ -57,4 +57,5 @@ This project follows the structure of [Keep a Changelog](https://keepachangelog.
 
 ### Security
 
+- Updated Python packages, frontend build tools and container base images to close known vulnerabilities.
 - Documentation now consistently treats relay URLs, Microsoft credentials, monitoring API keys, session secrets, route tokens, and delegated Graph refresh material as secret or sensitive values.

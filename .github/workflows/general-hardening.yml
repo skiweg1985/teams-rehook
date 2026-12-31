@@ -17,7 +17,7 @@ jobs:
     name: Backend
     runs-on: ubuntu-latest
     container:
-      image: python:3.11-slim@sha256:b27df5841f3355e9473f9a516d38a6783b6c8dfeacaf2d14a240f443b368ddb6
+      image: python:3.11-slim@sha256:460ebf263e489b10d56154d7e3f4380623a3dbbb28c1c71d49a0a9766864801d
     steps:
       - name: Checkout
         uses: actions/checkout@df4cb1c069e1874edd31b4311f1884172cec0e10
@@ -127,4 +127,4 @@ jobs:
           image --ignorefile /repo/.trivyignore-postgres
           --scanners vuln --ignore-unfixed --exit-code 1
           --severity HIGH,CRITICAL
-          postgres:16-alpine@sha256:e013e867e712fec275706a6c51c966f0bb0c93cfa8f51000f85a15f9865a28cb
+          postgres:16-alpine@sha256:e7642ac3e515e24afb33f63eb6a21f3326e4c0ae6110129f5ef206ee48502c93
