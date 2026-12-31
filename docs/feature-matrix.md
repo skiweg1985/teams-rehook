@@ -31,6 +31,7 @@ Status values:
 | 📊 Monitoring | Delivery event log | ✅ Available | Records successful, failed, and rejected webhook attempts with normalized metadata. | Users, administrators |
 | 📊 Monitoring | Audit and system logs | ✅ Available | Records admin actions and captured Teams bot activity events. | Administrators |
 | 📊 Monitoring | Machine monitoring endpoints | ✅ Available | Provides API-key protected JSON status at `/api/v1/monitoring/status` and PRTG sensor JSON at `/api/v1/monitoring/prtg`. | Administrators |
+| 📊 Monitoring | Client secret expiration warning | ✅ Available | Warns on the Delivery page, the dashboard and in the monitoring endpoints before the shared Entra client secret expires. Both warning periods are configurable. | Administrators |
 | 📊 Monitoring | Prometheus/OpenMetrics | ❓ Unclear / to verify | The repository documents this as a future follow-up, not an implemented endpoint. | Administrators |
 | 🧪 Testing | Mock delivery mode | 🧪 Experimental | Simulates successful delivery without contacting Bot Framework. | Developers, administrators |
 | 🛠️ Developer Functions | Full validation script | ✅ Available | `npm run test` builds the frontend, checks backend syntax, and runs pytest. | Developers, maintainers |
