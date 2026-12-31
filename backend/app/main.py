@@ -4,8 +4,10 @@ from fastapi import FastAPI, Request, Response
 
 from app.core.config import get_settings
 from app.core.settings_overrides import get_effective_settings
+from app.database import engine
 from app.routers import admin, auth, bot_messages, events, monitoring, public, teams_targets, webhook_routes
 from app.seed import init_db
+from app.services.client_secret_expiry import ClientSecretExpiryScheduler
 from app.services.event_log import log_api_request
 
 
@@ -50,9 +52,16 @@ def create_app() -> FastAPI:
 
         return response
 
+    client_secret_scheduler = ClientSecretExpiryScheduler(engine)
+
     @app.on_event("startup")
     def startup():
         init_db()
+        client_secret_scheduler.start()
+
+    @app.on_event("shutdown")
+    def shutdown():
+        client_secret_scheduler.stop()
 
     app.include_router(public.router, prefix=settings.api_v1_prefix)
     app.include_router(auth.router, prefix=settings.api_v1_prefix)

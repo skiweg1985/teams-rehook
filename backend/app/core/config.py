@@ -25,6 +25,9 @@ class Settings(BaseSettings):
     _graph_lookup_enabled: bool = PrivateAttr(default=True)
     _graph_delivery_enabled: bool = PrivateAttr(default=True)
     _webhook_url_reveal_ttl_hours: int = PrivateAttr(default=24)
+    _ms_app_client_secret_id: str = PrivateAttr(default="")
+    _client_secret_warning_days: int = PrivateAttr(default=30)
+    _client_secret_critical_days: int = PrivateAttr(default=7)
 
     app_name: str = "Teams Rehook"
     app_version: str = "0.1.0"
@@ -79,6 +82,18 @@ class Settings(BaseSettings):
     def webhook_url_reveal_ttl_hours(self) -> int:
         return self._webhook_url_reveal_ttl_hours
 
+    @property
+    def ms_app_client_secret_id(self) -> str:
+        return self._ms_app_client_secret_id
+
+    @property
+    def client_secret_warning_days(self) -> int:
+        return self._client_secret_warning_days
+
+    @property
+    def client_secret_critical_days(self) -> int:
+        return self._client_secret_critical_days
+
     def use_delivery_feature_settings(
         self,
         *,
@@ -86,6 +101,9 @@ class Settings(BaseSettings):
         graph_lookup_enabled: bool | None = None,
         graph_delivery_enabled: bool | None = None,
         webhook_url_reveal_ttl_hours: int | None = None,
+        ms_app_client_secret_id: str | None = None,
+        client_secret_warning_days: int | None = None,
+        client_secret_critical_days: int | None = None,
     ) -> None:
         if bot_framework_enabled is not None:
             self._bot_framework_enabled = bot_framework_enabled
@@ -95,6 +113,12 @@ class Settings(BaseSettings):
             self._graph_delivery_enabled = graph_delivery_enabled
         if webhook_url_reveal_ttl_hours is not None:
             self._webhook_url_reveal_ttl_hours = webhook_url_reveal_ttl_hours
+        if ms_app_client_secret_id is not None:
+            self._ms_app_client_secret_id = ms_app_client_secret_id
+        if client_secret_warning_days is not None:
+            self._client_secret_warning_days = client_secret_warning_days
+        if client_secret_critical_days is not None:
+            self._client_secret_critical_days = client_secret_critical_days
 
     @property
     def cors_origin_list(self) -> list[str]:

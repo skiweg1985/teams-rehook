@@ -102,6 +102,8 @@ Bot Access groups use the same app-only Graph credentials. Group search requires
 
 When group search fails with `Authorization_RequestDenied` or `Insufficient privileges to complete the operation`, verify that `Group.Read.All` is configured as a Microsoft Graph **Application permission** and that tenant admin consent has been granted after adding it. When group member lookup fails with the same error, verify `GroupMember.Read.All` or `Directory.Read.All`.
 
+Reading the client secret expiration date is described in [Client Secret Expiration](#client-secret-expiration).
+
 Graph delivery uses a delegated service-user connection. Configure delegated permissions as required by the tenant:
 
 - `offline_access`
@@ -137,6 +139,50 @@ http://localhost:8080/api/v1/admin/graph-delivery/oauth/callback
 Graph delivery messages appear as the connected delegated service user. The service user must be licensed and must already be a member of selected Teams channels or chats. For one-on-one routes, Teams Rehook can resolve or create the 1:1 chat during route setup and then stores the resulting chat target for delivery.
 
 For Graph chat routes, administrators can refresh the stored participant summary from the route actions. The refresh reads current chat members through Microsoft Graph and updates the route display label, member count, refresh timestamp, and any lookup error.
+
+## Client Secret Expiration
+
+Bot Framework delivery, Graph lookup and Graph delivery share one Entra client secret. When it expires, all of them stop working. **Delivery** shows when the secret expires, how many days are left and when the date was last confirmed. The dashboard shows a warning or an expired secret under **Delivery issues**. This is the lifetime of the secret, not of the short-lived access tokens listed under diagnostics.
+
+| State | Meaning | Monitoring rollup |
+|---|---|---|
+| `ok` | More than 30 days left (default). | No change |
+| `warning` | 30 days or less left (default). | `warn` |
+| `critical` | 7 days or less left (default). | `crit` |
+| `expired` | The deadline has passed, or Microsoft Entra rejected the secret as expired. | `crit` |
+| `rejected` | Microsoft Entra rejected the secret, for example because it was deleted or the Secret ID was saved instead of the value. | `crit` |
+| `unknown` | No date is available. The displayed reason explains why. | `warn` after more than 24 hours |
+| `inactive` | Credentials are incomplete, or no enabled delivery method uses the secret. | No change |
+
+Both periods can be changed under **Delivery > Configure delivery settings**: **Expiration warning** and **Critical expiration**, between 1 and 730 days. The critical period must be the shorter one.
+
+A `warning` or `critical` state does not change the readiness of a delivery method that still works. With an `unknown` date, the Delivery page asks for attention because no warning would appear before the secret expires.
+
+### How The Date Is Determined
+
+Teams Rehook reads `passwordCredentials` of its own app registration through Microsoft Graph with the existing app identity:
+
+```text
+GET /v1.0/applications(appId='{MS_APP_CLIENT_ID}')?$select=passwordCredentials
+```
+
+- A background check runs every 12 hours and is repeated hourly after a failure. **Refresh** on the Delivery page checks immediately, unless Microsoft has asked for a pause. Monitoring requests only read the stored result. An open Delivery page does too, and starts a check in the background only when one is due.
+- Microsoft never returns the secret itself. The credential is identified by its hint, the first three characters. The date is only shown when exactly one currently valid credential can match.
+- If several credentials could match, or a credential has no hint, the date stays `unknown`. Copy the **Secret ID** of the secret in use from **Certificates & secrets** in Entra and save it under **Delivery > Configure delivery settings > Secret ID**.
+- The last known date is stored and evaluated locally, so warnings continue after a restart and while Microsoft is unreachable. It is then marked as not recently confirmed.
+- Changing the tenant ID, client ID or client secret discards the stored date and the saved Secret ID.
+
+### Permissions
+
+Microsoft documents that a service principal can retrieve its own application details without an additional application permission. Check this in your tenant before granting anything: select **Refresh** and look for a date on the Delivery page. If access is denied, `Application.Read.All` is the least privileged application permission Microsoft lists for this request. It covers all app registrations in the tenant, so an Entra administrator should decide whether to grant it. Message delivery works without it.
+
+### Replace The Secret
+
+1. In the Entra admin center, open the app registration and create a new secret under **Certificates & secrets**. Keep the old one for now.
+2. Copy the **Value**, not the Secret ID.
+3. In Teams Rehook, open **Delivery > Configure delivery settings**, paste the value under **Client secret** and select **Save**. Teams Rehook signs in with the new secret before it replaces the current one. If that fails, the current secret stays in place unless you confirm the change. If the secret comes from the environment instead, update `MS_APP_CLIENT_SECRET` and recreate the backend.
+4. Close the dialog. The page checks the new secret automatically. All delivery methods should be ready and the new date should appear. After a change through the environment, open the Delivery page to start the check. The service user stays connected.
+5. Delete the old secret in Entra once delivery works.
 
 ## Bot Access
 
@@ -201,6 +247,18 @@ Authorization: Bearer <MONITORING_API_KEY>
 ```
 
 The PRTG endpoint returns JSON in the HTTP Data Advanced Sensor format. It uses the same monitoring API key as `/api/v1/monitoring/status`; no additional credential or environment variable is required.
+
+Channels for the [client secret expiration](#client-secret-expiration), present while the secret is in use:
+
+| Channel | Value |
+|---|---|
+| `Client Secret Expiry Known` | `1` when the date is known or the secret has expired, otherwise `0`. |
+| `Client Secret State` | `0` ok, `1` warning, `2` critical, expired or rejected. `1` as well when the date has been unknown for more than 24 hours, before that the channel is left out. |
+| `Client Secret Days Remaining` | Days left with two decimals, negative after the deadline. Left out while the date is unknown, so an unknown date never appears as zero. |
+
+`Service State` also changes to warning or critical, so an existing sensor reports the problem without new limits. The sensor text names the deadline.
+
+An unknown date is mentioned in the sensor text immediately and changes `Service State` to warning after 24 hours.
 
 ```json
 {

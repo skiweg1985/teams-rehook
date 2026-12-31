@@ -1,9 +1,11 @@
 from __future__ import annotations
 
+import hashlib
 import threading
 from dataclasses import dataclass
 from typing import Any, Literal
 from urllib.parse import urlparse
+from uuid import UUID
 
 from fastapi import HTTPException, status
 from sqlalchemy import select
@@ -39,6 +41,15 @@ APPLICATION_SETTINGS: dict[str, SettingDefinition] = {
     ),
     "webhook_url_reveal_ttl_hours": SettingDefinition(
         "webhook_url_reveal_ttl_hours", "Webhook URL reveal link lifetime", "int", False, source="application"
+    ),
+    "ms_app_client_secret_id": SettingDefinition(
+        "ms_app_client_secret_id", "Microsoft client secret ID", "string", False, source="application"
+    ),
+    "client_secret_warning_days": SettingDefinition(
+        "client_secret_warning_days", "Client secret warning period", "int", False, source="application"
+    ),
+    "client_secret_critical_days": SettingDefinition(
+        "client_secret_critical_days", "Client secret critical period", "int", False, source="application"
     ),
 }
 
@@ -83,6 +94,13 @@ SETTING_DEFINITIONS: dict[str, SettingDefinition] = {
     **OVERRIDABLE_SETTINGS,
 }
 
+CLIENT_SECRET_ID_KEY = "ms_app_client_secret_id"
+CLIENT_SECRET_ID_BINDING_KEY = "__ms_app_client_secret_id_binding"
+MS_APP_IDENTITY_KEYS = ("ms_app_tenant_id", "ms_app_client_id", "ms_app_client_secret")
+
+CLIENT_SECRET_PERIOD_KEYS = ("client_secret_warning_days", "client_secret_critical_days")
+MAX_CLIENT_SECRET_PERIOD_DAYS = 730
+
 _override_cache: dict[str, str] = {}
 _cache_lock = threading.Lock()
 
@@ -112,13 +130,13 @@ def _stored_value(row: AppSetting) -> str:
 
 def _serialize_for_storage(key: str, value: str) -> str:
     definition = SETTING_DEFINITIONS[key]
-    normalized = _validate_and_normalize(key, value)
+    normalized = validate_setting_value(key, value)
     if definition.is_secret:
         return _encrypt_secret(normalized)
     return normalized
 
 
-def _validate_and_normalize(key: str, value: str) -> str:
+def validate_setting_value(key: str, value: str) -> str:
     definition = SETTING_DEFINITIONS.get(key)
     if definition is None:
         raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Unknown setting")
@@ -127,6 +145,11 @@ def _validate_and_normalize(key: str, value: str) -> str:
     if definition.type == "secret":
         if not raw:
             raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail="Secret value is required")
+        if key == "ms_app_client_secret" and _is_guid(raw):
+            raise HTTPException(
+                status_code=status.HTTP_400_BAD_REQUEST,
+                detail="This is a Secret ID. Enter the secret value from Microsoft Entra",
+            )
         return raw
 
     if definition.type == "int":
@@ -144,6 +167,11 @@ def _validate_and_normalize(key: str, value: str) -> str:
             raise HTTPException(
                 status_code=status.HTTP_400_BAD_REQUEST,
                 detail="Reveal link lifetime must be between 1 and 168 hours",
+            )
+        if key in CLIENT_SECRET_PERIOD_KEYS and not 1 <= parsed <= MAX_CLIENT_SECRET_PERIOD_DAYS:
+            raise HTTPException(
+                status_code=status.HTTP_400_BAD_REQUEST,
+                detail=f"Value must be between 1 and {MAX_CLIENT_SECRET_PERIOD_DAYS} days",
             )
         if key == "log_retention_days" and parsed < 0:
             raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail="Retention must be zero or greater")
@@ -182,7 +210,24 @@ def _validate_and_normalize(key: str, value: str) -> str:
     if key == "cors_origins":
         return _normalize_cors_origins(raw)
 
+    if key == CLIENT_SECRET_ID_KEY and raw:
+        try:
+            return str(UUID(raw))
+        except ValueError as exc:
+            raise HTTPException(
+                status_code=status.HTTP_400_BAD_REQUEST,
+                detail="Enter the Secret ID from Microsoft Entra, not the secret value",
+            ) from exc
+
     return raw
+
+
+def _is_guid(value: str) -> bool:
+    try:
+        UUID(value)
+    except ValueError:
+        return False
+    return True
 
 
 def _normalize_cors_origins(value: str) -> str:
@@ -244,14 +289,26 @@ def _env_value(settings: Settings, key: str) -> str:
     return str(value)
 
 
-def load_overrides(db: Session) -> None:
-    global _override_cache
+def _read_overrides(db: Session) -> dict[str, str]:
     rows = db.scalars(select(AppSetting)).all()
     loaded: dict[str, str] = {}
     for row in rows:
         if row.key not in SETTING_DEFINITIONS:
             continue
         loaded[row.key] = _stored_value(row)
+    return loaded
+
+
+def overrides_match_database(db: Session) -> bool:
+    """Tell whether another backend replica has changed the settings since they were loaded here."""
+    stored = _read_overrides(db)
+    with _cache_lock:
+        return stored == _override_cache
+
+
+def load_overrides(db: Session) -> None:
+    global _override_cache
+    loaded = _read_overrides(db)
     with _cache_lock:
         _override_cache = loaded
 
@@ -289,6 +346,8 @@ def get_effective_settings() -> Settings:
         )
         if "webhook_url_reveal_ttl_hours" in cached_settings
         else None,
+        ms_app_client_secret_id=cached_settings.get(CLIENT_SECRET_ID_KEY),
+        **{key: int(cached_settings[key]) for key in CLIENT_SECRET_PERIOD_KEYS if key in cached_settings},
     )
     return effective
 
@@ -299,9 +358,10 @@ def set_override(db: Session, *, key: str, value: str, updated_by_id: str | None
 
     previous_frontend_url = get_effective_settings().frontend_base_url.rstrip("/") if key == "frontend_base_url" else ""
     definition = SETTING_DEFINITIONS[key]
-    normalized = _validate_and_normalize(key, value)
+    normalized = validate_setting_value(key, value)
     stored = _serialize_for_storage(key, normalized)
     _validate_feature_dependency(_hypothetical_settings(key, normalized))
+    _validate_client_secret_periods(key, _hypothetical_settings(key, normalized))
     row = db.get(AppSetting, key)
     if row is None:
         row = AppSetting(key=key, value=stored, is_secret=definition.is_secret, updated_by_id=updated_by_id)
@@ -333,6 +393,10 @@ def set_override(db: Session, *, key: str, value: str, updated_by_id: str | None
 
     db.flush()
     load_overrides(db)
+    if key == CLIENT_SECRET_ID_KEY:
+        _bind_client_secret_id(db)
+    elif key in MS_APP_IDENTITY_KEYS:
+        discard_outdated_client_secret_id(db)
     _on_change()
 
 
@@ -341,12 +405,54 @@ def clear_override(db: Session, *, key: str) -> None:
         raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Unknown setting")
 
     _validate_feature_dependency(_hypothetical_settings(key, None))
+    _validate_client_secret_periods(key, _hypothetical_settings(key, None))
     row = db.get(AppSetting, key)
     if row is not None:
         db.delete(row)
         db.flush()
     load_overrides(db)
+    if key == CLIENT_SECRET_ID_KEY:
+        _bind_client_secret_id(db)
+    elif key in MS_APP_IDENTITY_KEYS:
+        discard_outdated_client_secret_id(db)
     _on_change()
+
+
+def _ms_app_identity_signature() -> str:
+    settings = get_effective_settings()
+    digest = hashlib.sha256()
+    for key in MS_APP_IDENTITY_KEYS:
+        digest.update(getattr(settings, key).encode("utf-8"))
+        digest.update(b"\0")
+    return digest.hexdigest()
+
+
+def _bind_client_secret_id(db: Session) -> None:
+    """Remember which credentials the Secret ID was entered for."""
+    binding = db.get(AppSetting, CLIENT_SECRET_ID_BINDING_KEY)
+    if binding is None:
+        binding = AppSetting(key=CLIENT_SECRET_ID_BINDING_KEY, is_secret=True)
+    binding.value = _ms_app_identity_signature()
+    db.add(binding)
+    db.flush()
+
+
+def discard_outdated_client_secret_id(db: Session) -> None:
+    """Drop the Secret ID once the tenant, app or secret has changed.
+
+    Also runs at startup, because these values can be replaced through the environment.
+    """
+    row = db.get(AppSetting, CLIENT_SECRET_ID_KEY)
+    if row is None:
+        return
+    binding = db.get(AppSetting, CLIENT_SECRET_ID_BINDING_KEY)
+    if binding is not None and binding.value == _ms_app_identity_signature():
+        return
+    db.delete(row)
+    if binding is not None:
+        db.delete(binding)
+    db.flush()
+    load_overrides(db)
 
 
 def is_overridden(key: str) -> bool:
@@ -384,6 +490,18 @@ def _validate_feature_dependency(cached_settings: dict[str, str]) -> None:
         raise HTTPException(
             status_code=status.HTTP_400_BAD_REQUEST,
             detail="Graph delivery requires Graph lookup to be enabled",
+        )
+
+
+def _validate_client_secret_periods(key: str, cached_settings: dict[str, str]) -> None:
+    if key not in CLIENT_SECRET_PERIOD_KEYS:
+        return
+    defaults = get_settings()
+    warning, critical = (int(cached_settings.get(name, getattr(defaults, name))) for name in CLIENT_SECRET_PERIOD_KEYS)
+    if critical >= warning:
+        raise HTTPException(
+            status_code=status.HTTP_400_BAD_REQUEST,
+            detail=f"The critical period ({critical} days) must be shorter than the warning period ({warning} days)",
         )
 
 

@@ -257,8 +257,8 @@ export const api = {
   adminReadiness(csrfToken: string) {
     return request<AdminReadinessOut>("/api/v1/admin/readiness", { csrfToken });
   },
-  refreshDeliveryAuth(csrfToken: string) {
-    return request<DeliveryAuthRefreshJobOut>("/api/v1/admin/delivery-auth/refresh", {
+  refreshDeliveryAuth(csrfToken: string, options: { automatic: boolean }) {
+    return request<DeliveryAuthRefreshJobOut>(`/api/v1/admin/delivery-auth/refresh?automatic=${options.automatic}`, {
       method: "POST",
       csrfToken,
     });
@@ -296,11 +296,11 @@ export const api = {
       csrfToken,
     });
   },
-  updateSetting(csrfToken: string, key: string, value: string) {
+  updateSetting(csrfToken: string, key: string, value: string, options?: { confirmed?: boolean }) {
     return request<SettingItemOut>(`/api/v1/admin/settings/${encodeURIComponent(key)}`, {
       method: "PUT",
       csrfToken,
-      body: { value },
+      body: { value, confirmed: Boolean(options?.confirmed) },
     });
   },
   resetSetting(csrfToken: string, key: string) {

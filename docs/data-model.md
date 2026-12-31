@@ -23,6 +23,7 @@ The backend creates tables at startup and applies additive/backfill schema handl
 | BotConversationReference | `bot_conversation_references` | Sendable Bot Framework conversation references captured from Teams activities. |
 | GraphDelegatedCredential | `graph_delegated_credentials` | Delegated Graph delivery credential metadata and encrypted refresh material. |
 | GraphDelegatedOAuthPendingCredential | `graph_delegated_oauth_pending_credentials` | Pending delegated Graph OAuth connections awaiting admin confirmation. |
+| AuthDiagnosticSnapshot | `auth_diagnostic_snapshots` | Last result of the Bot, Graph lookup and client secret expiration checks, bound to a hash of the credentials. Contains no secret, hint or token. |
 | AuditEvent | `audit_events` | Admin and system audit events. |
 | EventLogEntry | `event_log_entries` | Unified operational/security/application event log entries. |
 | AppSetting | `app_settings` | Persisted admin settings, including environment overrides and application-managed feature switches. |
@@ -149,6 +150,8 @@ Stores admin-overridden runtime settings:
 - `updated_by_id`
 
 Secret values are encrypted at rest using `SETTINGS_ENC_KEY`. `SESSION_SECRET` is not used for settings encryption.
+
+`__ms_app_client_secret_id_binding` stores a hash of the credentials for which `ms_app_client_secret_id` was entered, so the Secret ID is dropped when they change.
 
 When `SESSION_SECRET` or `SETTINGS_ENC_KEY` are omitted, startup stores generated instance values in special `app_settings` rows named `__instance_session_secret` and `__instance_settings_enc_key`.
 

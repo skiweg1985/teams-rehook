@@ -26,8 +26,7 @@ Keep environment-specific details in the deployment platform or private operatio
 ```bash
 npm run test
 docker compose config
-docker compose build backend frontend proxy
-docker compose pull postgres
+docker compose build backend frontend proxy postgres
 ```
 
 7. Review audit and image-scan output. Document any temporary exception in the repo file used by the relevant scan, including an expiry date and a recheck condition.
@@ -58,8 +57,7 @@ For container images:
 
 ```bash
 docker compose config
-docker compose build backend frontend proxy
-docker compose pull postgres
+docker compose build backend frontend proxy postgres
 ```
 
 Dockerfile and Compose image references should remain pinned as `tag@sha256:digest`.
@@ -87,6 +85,8 @@ General rotation steps:
 5. Confirm `/api/v1/health` and `/api/v1/readyz`.
 6. Test one authenticated admin workflow and one webhook delivery path.
 7. Revoke the old credential after the new credential is confirmed working.
+
+For the Entra client secret, follow [Replace The Secret](admin-guide.md#replace-the-secret). No restart is needed when the secret is saved in Delivery settings.
 
 For bundled Postgres password rotation, use:
 
