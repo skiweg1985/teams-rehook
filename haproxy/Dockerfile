@@ -2,7 +2,8 @@ FROM haproxy:lts-alpine@sha256:820658d9303227313f1feb164443f07319d604fed68982c91
 
 USER root
 
-RUN apk add --no-cache openssl
+RUN apk upgrade --no-cache \
+    && apk add --no-cache openssl
 
 COPY haproxy.cfg /usr/local/etc/haproxy/haproxy.cfg
 COPY localhost-openssl.cnf /usr/local/etc/haproxy/localhost-openssl.cnf

@@ -57,4 +57,6 @@ This project follows the structure of [Keep a Changelog](https://keepachangelog.
 
 ### Security
 
+- Updated Python packages, frontend build tools and container base images to close known vulnerabilities.
+- The Postgres image is now built from `postgres/Dockerfile`. It adds Alpine security updates and replaces the outdated `gosu` binary with `su-exec`.
 - Documentation now consistently treats relay URLs, Microsoft credentials, monitoring API keys, session secrets, route tokens, and delegated Graph refresh material as secret or sensitive values.
