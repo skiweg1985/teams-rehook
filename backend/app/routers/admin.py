@@ -16,6 +16,7 @@ from datetime import datetime, timedelta
 from fastapi import APIRouter, Depends, HTTPException, Query, status
 from fastapi.responses import RedirectResponse
 from sqlalchemy import and_, delete, func, or_, select
+from sqlalchemy.exc import SQLAlchemyError
 from sqlalchemy.orm import Session, object_session
 
 from app.core.proxy_trust import combined_trusted_proxy_ips
@@ -25,6 +26,7 @@ from app.core.settings_overrides import (
     is_environment_override,
     list_setting_items,
     set_override,
+    validate_setting_value,
 )
 from app.database import get_db
 from app.deps import get_current_session, record_audit, require_admin, require_csrf
@@ -95,6 +97,12 @@ from app.services.bot_access_roles import (
     ensure_bot_access_system_roles,
     role_permissions,
 )
+from app.services.client_secret_expiry import (
+    VERIFICATION_MESSAGES,
+    client_secret_status,
+    refresh_client_secret_status,
+    verify_client_secret,
+)
 from app.services.event_log import emit_event, event_from_entry
 from app.services.event_stream import event_bus
 from app.services.graph_delegated_auth import (
@@ -117,6 +125,7 @@ from app.services.webhook_abuse import cleanup_buckets, unblock_bucket
 
 router = APIRouter(prefix="/admin", tags=["admin"])
 GRAPH_OAUTH_STATE_TTL_SECONDS = 600
+DELIVERY_AUTH_JOB_MAX_RUNS = 3
 GRAPH_GROUP_MEMBERSHIP_REQUIRED_ROLES = ("GroupMember.Read.All",)
 GRAPH_GROUP_MEMBERSHIP_ALTERNATIVE_ROLES = ("Directory.Read.All",)
 
@@ -142,6 +151,9 @@ class DeliveryAuthRefreshJobState:
     components: dict[str, DeliveryAuthRefreshComponentOut] | None = None
     readiness: AdminReadinessOut | None = None
     message: str = ""
+    # Automatic refreshes leave the client secret check to its own schedule.
+    check_secret_now: bool = True
+    accepts_requests: bool = True
 
 
 _delivery_auth_jobs: dict[str, DeliveryAuthRefreshJobState] = {}
@@ -165,6 +177,16 @@ def update_setting(
     admin: User = Depends(require_admin),
     db: Session = Depends(get_db),
 ):
+    metadata = {"key": key}
+    if key == "ms_app_client_secret":
+        value = validate_setting_value(key, payload.value)
+        if not payload.confirmed:
+            # Release the database connection while Microsoft is contacted.
+            db.commit()
+            failure = verify_client_secret(get_effective_settings(), value)
+            if failure:
+                raise HTTPException(status_code=status.HTTP_409_CONFLICT, detail=VERIFICATION_MESSAGES[failure])
+        metadata["verification"] = "skipped" if payload.confirmed else "passed"
     set_override(db, key=key, value=payload.value, updated_by_id=admin.id)
     record_audit(
         db,
@@ -172,7 +194,7 @@ def update_setting(
         actor_type="user",
         actor_id=admin.id,
         organization_id=admin.organization_id,
-        metadata={"key": key},
+        metadata=metadata,
     )
     db.commit()
     item = next((entry for entry in list_setting_items() if entry["key"] == key), None)
@@ -1111,8 +1133,12 @@ def readiness(admin: User = Depends(require_admin), db: Session = Depends(get_db
     status_code=status.HTTP_202_ACCEPTED,
     dependencies=[Depends(require_csrf)],
 )
-def refresh_delivery_auth(admin: User = Depends(require_admin), db: Session = Depends(get_db)):
-    return _start_delivery_auth_refresh_job(admin, db)
+def refresh_delivery_auth(
+    automatic: bool = Query(default=False),
+    admin: User = Depends(require_admin),
+    db: Session = Depends(get_db),
+):
+    return _start_delivery_auth_refresh_job(admin, db, check_secret_now=not automatic)
 
 
 @router.get("/delivery-auth/refresh/{job_id}", response_model=DeliveryAuthRefreshJobOut, dependencies=[Depends(require_csrf)])
@@ -1150,6 +1176,7 @@ def _admin_readiness(db: Session, organization_id: str, settings=None) -> AdminR
         bot=bot,
         graph_lookup=graph_lookup,
         graph_delivery=graph_delivery,
+        client_secret=client_secret_status(db, settings),
         runtime=RuntimeReadinessOut(
             app_public_base_url=settings.app_public_base_url,
             frontend_base_url=settings.frontend_base_url,
@@ -1169,10 +1196,17 @@ def _admin_readiness(db: Session, organization_id: str, settings=None) -> AdminR
     )
 
 
-def _start_delivery_auth_refresh_job(admin: User, db: Session) -> DeliveryAuthRefreshJobOut:
+def _start_delivery_auth_refresh_job(
+    admin: User, db: Session, *, check_secret_now: bool = True
+) -> DeliveryAuthRefreshJobOut:
     with _delivery_auth_job_lock:
         for job in _delivery_auth_jobs.values():
-            if job.organization_id == admin.organization_id and job.status in {"queued", "running"}:
+            if (
+                job.organization_id == admin.organization_id
+                and job.status in {"queued", "running"}
+                and job.accepts_requests
+            ):
+                job.check_secret_now = job.check_secret_now or check_secret_now
                 return _delivery_auth_job_out(job)
         job = DeliveryAuthRefreshJobState(
             job_id=secrets.token_urlsafe(18),
@@ -1183,6 +1217,7 @@ def _start_delivery_auth_refresh_job(admin: User, db: Session) -> DeliveryAuthRe
             created_at=utcnow(),
             components={},
             message="Refresh queued.",
+            check_secret_now=check_secret_now,
         )
         _delivery_auth_jobs[job.job_id] = job
 
@@ -1221,6 +1256,7 @@ def _delivery_auth_job_out(job: DeliveryAuthRefreshJobState) -> DeliveryAuthRefr
         started_at=job.started_at,
         completed_at=job.completed_at,
         ok=job.ok,
+        client_secret=components.get("client_secret"),
         bot_delivery=components.get("bot_delivery"),
         graph_lookup=components.get("graph_lookup"),
         graph_delivery=components.get("graph_delivery"),
@@ -1240,28 +1276,43 @@ def _run_delivery_auth_refresh_job(job_id: str) -> None:
     components: dict[str, DeliveryAuthRefreshComponentOut] = {}
     try:
         with Session(bind=job.db_bind) as db:
+            for _ in range(DELIVERY_AUTH_JOB_MAX_RUNS):
+                settings = get_effective_settings()
+                check_secret_now = job.check_secret_now
+                for key, factory in [
+                    # Runs first: it commits in its own session, before this one holds a write lock.
+                    ("client_secret", lambda: _refresh_client_secret_expiry(db, job.db_bind, settings, force=check_secret_now)),
+                    ("bot_delivery", lambda: _refresh_bot_delivery_token(db, job.organization_id, settings)),
+                    ("graph_lookup", lambda: _refresh_graph_lookup_token(db, job.organization_id, settings)),
+                    ("graph_delivery", lambda: _refresh_graph_delivery_token(db, job.organization_id, settings)),
+                    ("bot_inbound_auth", _refresh_bot_inbound_auth_cache),
+                ]:
+                    component = factory()
+                    components[key] = component
+                    _update_delivery_auth_job(job_id, components=dict(components))
+                    event_bus.publish(
+                        "delivery_auth",
+                        "component",
+                        {
+                            "job_id": job_id,
+                            "component": key,
+                            "status": component.status,
+                            "message": component.message,
+                        },
+                    )
+                # Release the write lock before the client secret check of a repeated run saves its result.
+                db.commit()
+                # Repeat when credentials were replaced, or a manual refresh joined, while this run was active.
+                with _delivery_auth_job_lock:
+                    if settings == get_effective_settings() and check_secret_now == job.check_secret_now:
+                        job.accepts_requests = False
+                        break
             settings = get_effective_settings()
-            for key, factory in [
-                ("bot_delivery", lambda: _refresh_bot_delivery_token(db, job.organization_id, settings)),
-                ("graph_lookup", lambda: _refresh_graph_lookup_token(db, job.organization_id, settings)),
-                ("graph_delivery", lambda: _refresh_graph_delivery_token(db, job.organization_id, settings)),
-                ("bot_inbound_auth", _refresh_bot_inbound_auth_cache),
-            ]:
-                component = factory()
-                components[key] = component
-                _update_delivery_auth_job(job_id, components=dict(components))
-                event_bus.publish(
-                    "delivery_auth",
-                    "component",
-                    {
-                        "job_id": job_id,
-                        "component": key,
-                        "status": component.status,
-                        "message": component.message,
-                    },
-                )
 
-            ok = not any(component.status == "failed" for component in components.values())
+            # An unavailable expiration date does not affect message delivery.
+            ok = not any(
+                component.status == "failed" for key, component in components.items() if key != "client_secret"
+            )
             readiness_out = _admin_readiness(db, job.organization_id, settings=settings)
             record_audit(
                 db,
@@ -1315,6 +1366,22 @@ def _run_delivery_auth_refresh_job(job_id: str) -> None:
                 "error_type": exc.__class__.__name__,
             },
         )
+
+
+def _refresh_client_secret_expiry(db: Session, bind, settings, *, force: bool) -> DeliveryAuthRefreshComponentOut:
+    try:
+        refresh_client_secret_status(bind, force=force)
+        secret = client_secret_status(db, settings)
+    except SQLAlchemyError:
+        return DeliveryAuthRefreshComponentOut(status="failed", message="The client secret check could not be saved.")
+    finally:
+        # End the read transaction so the following requests to Microsoft do not keep it open.
+        db.rollback()
+    if secret.state == "inactive":
+        return DeliveryAuthRefreshComponentOut(status="skipped", message=secret.message)
+    if secret.reason:
+        return DeliveryAuthRefreshComponentOut(status="failed", message=secret.message)
+    return DeliveryAuthRefreshComponentOut(status="refreshed", message="The client secret expiration date was refreshed.")
 
 
 def _refresh_bot_delivery_token(db: Session, organization_id: str, settings) -> DeliveryAuthRefreshComponentOut:

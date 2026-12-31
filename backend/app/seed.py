@@ -8,7 +8,7 @@ from sqlalchemy import text
 from sqlalchemy.orm import Session
 
 from app.core.config import get_settings, is_placeholder_session_secret, is_placeholder_settings_enc_key
-from app.core.settings_overrides import load_overrides
+from app.core.settings_overrides import discard_outdated_client_secret_id, load_overrides
 from app.database import Base, engine
 from app.models import AppSetting, BotActivityEvent, BotAuthorizedGroup, BotAuthorizedUser, BotConversationReference, Organization, User, WebhookRoute
 from app.security import issue_plain_secret
@@ -37,6 +37,7 @@ def init_db() -> None:
         _backfill_webhook_route_targets(db)
         cleanup_log_events(db, force=True)
         load_overrides(db)
+        discard_outdated_client_secret_id(db)
 
         org = db.scalar(select(Organization).where(Organization.slug == settings.default_org_slug))
         if not org:

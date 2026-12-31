@@ -103,15 +103,19 @@ The public relay endpoint also supports an optional `Idempotency-Key` request he
 | Method | Path | Auth | Description |
 |---|---|---|---|
 | `GET` | `/api/v1/admin/settings` | Admin session + CSRF | List overridable settings with environment, effective, and override state. Proxy trust ranges that must also be consumed by HAProxy remain environment-only and are not writable here. |
-| `PUT` | `/api/v1/admin/settings/{key}` | Admin session + CSRF | Set or update one override. |
+| `PUT` | `/api/v1/admin/settings/{key}` | Admin session + CSRF | Set or update one override. A new `ms_app_client_secret` is tested with a sign-in first. If that fails, `409` is returned and nothing is saved. Send `"confirmed": true` to save it without the test. |
 | `DELETE` | `/api/v1/admin/settings/{key}` | Admin session + CSRF | Remove one override and restore environment value. |
 | `GET` | `/api/v1/admin/readiness` | Admin session + CSRF | Return non-secret Bot, Graph, OAuth, runtime, payload, retention, cookie, and proxy trust diagnostics. |
+| `POST` | `/api/v1/admin/delivery-auth/refresh` | Admin session + CSRF | Start a refresh of delivery authentication and the client secret expiration date. Returns a job. With `automatic=true`, the expiration date is only looked up when a check is due. |
+| `GET` | `/api/v1/admin/delivery-auth/refresh/{job_id}` | Admin session + CSRF | Return the state of a refresh job. A failed `client_secret` lookup does not set `ok` to `false`. |
 | `GET` | `/api/v1/admin/users` | Admin session + CSRF | List users in the current organization. |
 | `POST` | `/api/v1/admin/users` | Admin session + CSRF | Create a user. |
 | `PATCH` | `/api/v1/admin/users/{user_id}` | Admin session + CSRF | Update a user email, display name, role, or active status. |
 | `PUT` | `/api/v1/admin/users/{user_id}/password` | Admin session + CSRF | Set a user password. |
 
 Secret setting values are write-only. Responses report configured/missing state, not plaintext.
+
+The readiness response contains `client_secret` with the fields described under [Machine Monitoring](#machine-monitoring) and the `secret_id` of the matched credential.
 
 The readiness runtime payload includes the configured Compose subnet, additional trusted upstream proxies, and the combined effective trust chain used for forwarded client IP resolution.
 
@@ -217,6 +221,35 @@ curl "https://localhost:8443/api/v1/monitoring/prtg" \
   }
 }
 ```
+
+`/api/v1/monitoring/status` reports the expiration of the shared Entra client secret in `client_secret`:
+
+```json
+{
+  "client_secret": {
+    "state": "warning",
+    "reason": "",
+    "message": "",
+    "expires_at": "2027-03-31T12:00:00Z",
+    "days_remaining": 24.5,
+    "last_checked_at": "2027-03-07T00:00:00Z",
+    "last_success_at": "2027-03-07T00:00:00Z",
+    "stale": false,
+    "unknown_since": null
+  }
+}
+```
+
+| Field | Meaning |
+|---|---|
+| `state` | `ok`, `warning`, `critical`, `expired`, `rejected`, `unknown` or `inactive`. See [Client Secret Expiration](admin-guide.md#client-secret-expiration). |
+| `reason` | Empty after a successful check, otherwise the cause: `unchecked`, `not_configured`, `not_in_use`, `ambiguous`, `no_match`, `missing_expiration`, `secret_id_not_found`, `secret_id_mismatch`, `access_denied`, `app_not_found`, `secret_expired`, `secret_rejected`, `authentication_failed`, `throttled` or `unavailable`. |
+| `expires_at`, `days_remaining` | `null` when the date is unknown or the secret was rejected before its deadline. `days_remaining` is negative after the deadline. |
+| `last_checked_at`, `last_success_at` | Time of the last attempt and of the last check that identified the credential. |
+| `stale` | `true` when a stored date is shown that the latest check could not confirm. |
+| `unknown_since` | Start of the period without a known date, otherwise `null`. `status` changes to `warn` after 24 hours. |
+
+The PRTG endpoint adds the channels `Client Secret Expiry Known`, `Client Secret State` and `Client Secret Days Remaining`. Existing channels keep their names, order and format.
 
 If `MONITORING_API_KEY` is empty, the endpoint returns `503`. If the bearer token is missing or wrong, it returns `401`.
 

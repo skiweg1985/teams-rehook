@@ -86,6 +86,8 @@ General rotation steps:
 6. Test one authenticated admin workflow and one webhook delivery path.
 7. Revoke the old credential after the new credential is confirmed working.
 
+For the Entra client secret, follow [Replace The Secret](admin-guide.md#replace-the-secret). No restart is needed when the secret is saved in Delivery settings.
+
 For bundled Postgres password rotation, use:
 
 ```bash

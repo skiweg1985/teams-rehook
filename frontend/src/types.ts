@@ -473,6 +473,7 @@ export type AdminReadinessOut = {
     access_token_expires_at: string | null;
     refresh_checked_at: string | null;
   };
+  client_secret: ClientSecretStatusOut;
   runtime: {
     app_public_base_url: string;
     frontend_base_url: string;
@@ -491,6 +492,19 @@ export type AdminReadinessOut = {
   };
 };
 
+export type ClientSecretStatusOut = {
+  state: "ok" | "warning" | "critical" | "expired" | "rejected" | "unknown" | "inactive";
+  reason: string;
+  message: string;
+  expires_at: string | null;
+  days_remaining: number | null;
+  last_checked_at: string | null;
+  last_success_at: string | null;
+  stale: boolean;
+  unknown_since: string | null;
+  secret_id: string;
+};
+
 export type DeliveryAuthRefreshStatus = "refreshed" | "cleared" | "skipped" | "failed";
 
 export type DeliveryAuthRefreshComponentOut = {
@@ -506,6 +520,7 @@ export type DeliveryAuthRefreshJobOut = {
   started_at: string | null;
   completed_at: string | null;
   ok: boolean | null;
+  client_secret: DeliveryAuthRefreshComponentOut | null;
   bot_delivery: DeliveryAuthRefreshComponentOut | null;
   graph_lookup: DeliveryAuthRefreshComponentOut | null;
   graph_delivery: DeliveryAuthRefreshComponentOut | null;
