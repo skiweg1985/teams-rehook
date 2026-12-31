@@ -85,10 +85,7 @@ jobs:
         run: docker compose config
 
       - name: Build application images
-        run: docker compose build backend frontend proxy
-
-      - name: Pull pinned Compose images
-        run: docker compose pull postgres
+        run: docker compose build backend frontend proxy postgres
 
       - name: Scan backend image
         run: >-
@@ -122,9 +119,6 @@ jobs:
           docker run --rm
           -v /var/run/docker.sock:/var/run/docker.sock
           -v trivy-cache:/root/.cache/
-          -v "$PWD/.trivyignore-postgres:/repo/.trivyignore-postgres:ro"
           aquasec/trivy:latest@sha256:cffe3f5161a47a6823fbd23d985795b3ed72a4c806da4c4df16266c02accdd6f
-          image --ignorefile /repo/.trivyignore-postgres
-          --scanners vuln --ignore-unfixed --exit-code 1
-          --severity HIGH,CRITICAL
-          postgres:16-alpine@sha256:e7642ac3e515e24afb33f63eb6a21f3326e4c0ae6110129f5ef206ee48502c93
+          image --scanners vuln --ignore-unfixed --exit-code 1
+          --severity HIGH,CRITICAL teams-rehook-postgres:latest

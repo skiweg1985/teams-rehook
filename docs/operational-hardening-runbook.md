@@ -26,8 +26,7 @@ Keep environment-specific details in the deployment platform or private operatio
 ```bash
 npm run test
 docker compose config
-docker compose build backend frontend proxy
-docker compose pull postgres
+docker compose build backend frontend proxy postgres
 ```
 
 7. Review audit and image-scan output. Document any temporary exception in the repo file used by the relevant scan, including an expiry date and a recheck condition.
@@ -58,8 +57,7 @@ For container images:
 
 ```bash
 docker compose config
-docker compose build backend frontend proxy
-docker compose pull postgres
+docker compose build backend frontend proxy postgres
 ```
 
 Dockerfile and Compose image references should remain pinned as `tag@sha256:digest`.
